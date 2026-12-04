@@ -1,121 +1,109 @@
+"""Uruchamia eksperyment ze sterownikiem odniesienia."""
+
 import argparse
-from dataclasses import asdict
 import json
+from dataclasses import asdict
 from pathlib import Path
 
-from scenarios import ControllerConfig, ExperimentConfig, Disturbance
-from experiment_runner import run_reference_experiment
+from model import Inputs
+from scenarios import ControllerConfig, ExperimentConfig
+from experiment_runner import run_reference_experiment, calculate_controller_metrics
 from controller_plots import save_controller_plot
 
 
-def parse_args():
-    parser = argparse.ArgumentParser(description="Sterownik odniesienia utrzymujący zadany Blaine")
-
-    parser.add_argument("--cement", type=int, default=4)
+def main():
+    parser = argparse.ArgumentParser(
+        description="Eksperyment ze sterownikiem odniesienia Blaine"
+    )
     parser.add_argument("--minutes", type=float, default=240.0)
-    parser.add_argument("--feed", type=float, default=80.0)
-    parser.add_argument("--rpm", type=float, default=1000.0)
+    parser.add_argument("--feed", type=float, default=50.0)
+    parser.add_argument("--rpm", type=float, default=669.9)
     parser.add_argument("--hardness", type=float, default=1.0)
-
+    parser.add_argument("--cement", type=int, default=6)
     parser.add_argument("--target", type=float, default=3500.0)
     parser.add_argument("--tolerance", type=float, default=50.0)
     parser.add_argument("--rpm-step", type=float, default=10.0)
-    parser.add_argument("--control-interval", type=float, default=1.0)
+    parser.add_argument("--rpm-direction", type=int, choices=[-1, 1], default=1)
+    parser.add_argument("--start-with-material", action="store_true")
 
-    parser.add_argument(
-        "--steady-start",
-        action="store_true",
-        help="Rozpocznij od stanu ustalonego zamiast od pustego młyna.",
-    )
+    args = parser.parse_args()
 
-    parser.add_argument(
-        "--disturbance-time",
-        type=float,
-        default=None,
-        help="Minuta jednorazowego zakłócenia nadawy i/lub oporu.",
-    )
-    parser.add_argument("--feed-disturbance", type=float, default=0.0)
-    parser.add_argument("--hardness-disturbance", type=float, default=0.0)
-
-    parser.add_argument(
-        "--output",
-        type=Path,
-        default=Path("results/reference_controller"),
-    )
-
-    return parser.parse_args()
-
-
-def main():
-    args = parse_args()
-
-    disturbances = ()
-    if args.disturbance_time is not None:
-        disturbances = (
-            Disturbance(
-                time_min=args.disturbance_time,
-                feed_delta_tph=args.feed_disturbance,
-                hardness_delta=args.hardness_disturbance,
-            ),
+    try:
+        inputs = Inputs(
+            feed_tph=args.feed,
+            separator_rpm=args.rpm,
+            hardness=args.hardness
+        )
+        controller_config = ControllerConfig(
+            target_blaine=args.target,
+            tolerance=args.tolerance,
+            rpm_step=args.rpm_step,
+            rpm_direction=args.rpm_direction
+        )
+        config = ExperimentConfig(
+            inputs=inputs,
+            duration_min=args.minutes,
+            start_empty=not args.start_with_material,
+            cement_id=args.cement,
+            controller=controller_config
         )
 
-    controller_config = ControllerConfig(
-        target_blaine=args.target,
-        blaine_tolerance=args.tolerance,
-        rpm_step=args.rpm_step,
-    )
+        print("Uruchamianie eksperymentu...")
+        print(f"Profil cementu: {args.cement}")
+        print(f"Cel Blaine: {args.target:g} cm2/g")
+        print(f"Tolerancja: +/- {args.tolerance:g} cm2/g")
+        print(f"Krok RPM: {args.rpm_step:g}")
+        print(f"Czas: {args.minutes:g} min")
 
-    experiment_config = ExperimentConfig(
-        duration_min=args.minutes,
-        feed_tph=args.feed,
-        initial_rpm=args.rpm,
-        hardness=args.hardness,
-        control_interval_min=args.control_interval,
-        start_empty=not args.steady_start,
-        controller=controller_config,
-        disturbances=disturbances,
-    )
+        result = run_reference_experiment(config)
+        metrics = calculate_controller_metrics(
+            result,
+            target_blaine=controller_config.target_blaine,
+            tolerance=controller_config.tolerance
+        )
 
-    result = run_reference_experiment(
-        config=experiment_config,
-        cement_id=args.cement,
-    )
+        output_dir = Path(__file__).resolve().parent / "results" / "reference_controller"
+        output_dir.mkdir(parents=True, exist_ok=True)
 
-    args.output.mkdir(parents=True, exist_ok=True)
+        csv_path = output_dir / "wyniki.csv"
+        csv_path.write_text(result.csv_text(), encoding="utf-8-sig")
 
-    csv_path = args.output / "wyniki.csv"
-    csv_path.write_text(result.csv_text(), encoding="utf-8")
+        metadata = result.metadata()
+        metadata["experiment_config"] = asdict(config)
+        metadata["controller_metrics"] = metrics
 
-    metadata = {
-        "experiment_config": asdict(experiment_config),
-        "model_metadata": result.metadata(),
-    }
+        metadata_path = output_dir / "metadata.json"
+        metadata_path.write_text(
+            json.dumps(metadata, indent=2, ensure_ascii=False, allow_nan=False),
+            encoding="utf-8"
+        )
 
-    metadata_path = args.output / "metadata.json"
-    metadata_path.write_text(
-        json.dumps(metadata, ensure_ascii=False, indent=2, allow_nan=False),
-        encoding="utf-8",
-    )
+        plot_path = output_dir / "blaine_i_obroty.png"
+        save_controller_plot(
+            result,
+            plot_path,
+            target_blaine=controller_config.target_blaine,
+            tolerance=controller_config.tolerance
+        )
 
-    plot_path = save_controller_plot(
-        result,
-        experiment_config,
-        args.output / "blaine_i_obroty.png",
-    )
+        series = result.series
+        print("\nEksperyment zakończony.")
+        print(f"Czas końcowy: {series['time_min'][-1]:g} min")
+        print(f"Końcowy Blaine: {series['blaine_cm2_g'][-1]:.2f}")
+        print(f"Końcowe RPM: {series['separator_rpm'][-1]:.2f}")
+        print("\nWskaźniki regulacji:")
+        print(f"MAE: {metrics['mae_cm2_g']}")
+        print(f"RMSE: {metrics['rmse_cm2_g']}")
+        print(f"Czas w tolerancji: {metrics['time_in_tolerance_min']:.2f} min")
+        print(f"Udział czasu w tolerancji: {metrics['time_in_tolerance_pct']}")
+        print("Liczba zamieleń: niedostępna (model nie symuluje zamieleń)")
+        print("\nZapisane pliki:")
+        print(csv_path)
+        print(metadata_path)
+        print(plot_path)
 
-    final_blaine = result.series["blaine_cm2_g"][-1]
-    final_rpm = result.series["separator_rpm"][-1]
-
-    print("Eksperyment zakończony.")
-    print(f"Czas: {result.series['time_min'][-1]:.2f} min")
-    if final_blaine == final_blaine:
-        print(f"Końcowy Blaine: {final_blaine:.2f} cm²/g")
-    else:
-        print("Końcowy Blaine: brak produktu")
-    print(f"Końcowe obroty: {final_rpm:.2f} obr/min")
-    print(f"Wyniki CSV: {csv_path}")
-    print(f"Metadane: {metadata_path}")
-    print(f"Wykres: {plot_path}")
+    except (ValueError, RuntimeError) as error:
+        parser.error(str(error))
 
 
 if __name__ == "__main__":
