@@ -3,7 +3,7 @@ import math
 import numpy as np
 from scipy.integrate import solve_ivp
 
-from parameters import Inputs, Parameters
+from .parameters import Inputs, Parameters
 
 
 class CementMill:
@@ -164,14 +164,14 @@ class CementMill:
         for _ in range(12):
             solution = self._integrate(state, inputs, (0, 4))
             if solution.status == 1:
-                raise ValueError('Osiągnięto limit wypełnienia przed uzyskaniem stanu ustalonego. '
-                                 'Zmniejsz nadawę lub wybierz start z pustego młyna.')
+                raise ValueError('The mill reached the filling limit before reaching steady state. '
+                                 'Reduce the feed rate or start with an empty mill.')
             state = solution.y[:, -1]
             residual = np.max(np.abs(self.rhs(0, state, inputs)[:-3]))
             if residual < 1e-6 * max(inputs.feed_tph, 1):
                 state[-3:] = 0
                 return state
-        raise ValueError("Nie uzyskano stanu ustalonego. Zmniejsz nadawę lub wybierz start z pustego młyna.")
+        raise ValueError("The mill failed to reach steady state. Reduce the feed rate or start with an empty mill.")
 
     def _integrate(self, state, inputs, interval, times=None, rtol=1e-7):
         solution = solve_ivp(lambda t, y: self.rhs(t, y, inputs), interval,
@@ -188,9 +188,9 @@ class CementMill:
                 solution.t = np.r_[solution.t, event_time]
                 solution.y = np.column_stack((solution.y, event_state))
         if not solution.success or not np.isfinite(solution.y).all():
-            raise RuntimeError("Nie udało się rozwiązać równań modelu.")
+            raise RuntimeError("The solver failed to solve the model equations.")
         if np.min(solution.y[:-3]) < -1e-6:
-            raise RuntimeError("Solver zwrócił ujemne masy poza tolerancją numeryczną.")
+            raise RuntimeError("The solver returned negative masses outside the numerical tolerance.")
         return solution
 
     def passing(self, fractions, sieve_um):
@@ -208,7 +208,7 @@ class CementMill:
         fractions = np.asarray(fractions, dtype=float)
         if (fractions.shape != self.sizes.shape or not np.isfinite(fractions).all()
                 or (fractions < 0).any()):
-            raise ValueError('Rozkład musi zawierać nieujemne, skończone udziały klas.')
+            raise ValueError('The distribution must contain finite, non-negative size fractions.')
         total = float(fractions.sum())
         if total == 0:
             return math.nan

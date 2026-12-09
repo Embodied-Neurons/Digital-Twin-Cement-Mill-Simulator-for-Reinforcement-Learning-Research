@@ -2,7 +2,7 @@ from dataclasses import dataclass, asdict
 import csv
 import io
 
-from parameters import CEMENT_ID, CEMENT_NAME, MODEL_STATUS, Parameters, Scenario
+from .parameters import CEMENT_ID, CEMENT_NAME, MODEL_STATUS, Parameters, Scenario
 
 
 @dataclass
@@ -23,7 +23,7 @@ class Result:
     def metadata(self):
         return {"scenario": asdict(self.scenario) if self.scenario is not None else None,
                 "parameters": asdict(self.parameters),
-                "parameter_status": MODEL_STATUS if self.parameters == Parameters() else "parametry własne",
+                "parameter_status": MODEL_STATUS if self.parameters == Parameters() else "custom parameters",
                 "cement_id": self.cement_id,
                 "cement_name": CEMENT_NAME if self.cement_id == CEMENT_ID else None,
                 "model": "five_cstr_residence_v1",

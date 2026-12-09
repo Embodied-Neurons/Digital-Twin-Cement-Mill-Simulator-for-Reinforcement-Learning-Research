@@ -4,9 +4,11 @@ import math
 
 CEMENT_ID = 6
 CEMENT_NAME = "CEM I 52,5R-NA"
-MODEL_STATUS = "model roboczy · wymaga kalibracji"
+MODEL_STATUS = "working model · calibration required"
 MIN_SEPARATOR_RPM = 500
 MAX_SEPARATOR_RPM = 1800
+MIN_HARDNESS = 0.5
+MAX_HARDNESS = 2.0
 
 @dataclass(frozen=True)
 class Inputs:
@@ -18,11 +20,11 @@ class Inputs:
     def __post_init__(self):
         for name, low, high in (("feed_tph", 0, 200),
                                 ("separator_rpm", MIN_SEPARATOR_RPM, MAX_SEPARATOR_RPM),
-                                ("hardness", 0.5, 2.0),
+                                ("hardness", MIN_HARDNESS, MAX_HARDNESS),
                                 ("gas_flow_nm3_h", 5000, 30000)):
             value = getattr(self, name)
             if not math.isfinite(value) or not low <= value <= high:
-                raise ValueError(f"{name}: wymagana wartość od {low} do {high}.")
+                raise ValueError(f"{name}: expected a value between {low} to {high}.")
 
 
 @dataclass(frozen=True)
@@ -35,9 +37,9 @@ class Scenario:
 
     def __post_init__(self):
         if not math.isfinite(self.duration_min) or self.duration_min < 1:
-            raise ValueError("Czas symulacji musi być skończoną liczbą wynoszącą co najmniej 1 min.")
+            raise ValueError("Simulation duration must be finite and at least 1 minute.")
         if not math.isfinite(self.step_min) or not 0 <= self.step_min <= self.duration_min:
-            raise ValueError("Moment zmiany musi mieścić się w czasie symulacji.")
+            raise ValueError("The input change must occur within the simulation duration.")
 
 
 @dataclass(frozen=True)
@@ -94,24 +96,24 @@ class Parameters:
 
     def __post_init__(self):
         if not isinstance(self.classes, int) or not 4 <= self.classes <= 40:
-            raise ValueError("Liczba klas musi być całkowita, od 4 do 40.")
+            raise ValueError("The number of size classes must be an integer between 4 and 40.")
         for name, value in asdict(self).items():
             if not math.isfinite(value) or value < 0:
-                raise ValueError(f"Niepoprawny parametr: {name}.")
+                raise ValueError(f"Invalid parameter: {name}.")
             if name not in ("bypass", "phi", "mill_lift_kw_per_t_m", "separator_gas_power_kw",
                             "separator_material_power_kw", "backmixing_ratio",
                             "reference_void_filling", "load_sensitivity") and value == 0:
-                raise ValueError(f"Parametr {name} musi być dodatni.")
+                raise ValueError(f"Parameter {name} must be positive.")
         if not 0 <= self.phi <= 1 or not 0 <= self.bypass < 1:
-            raise ValueError("phi musi być w [0, 1], bypass w [0, 1).")
+            raise ValueError("phi must be in [0, 1] and bypass must be in [0, 1).")
         for name in ('ball_fill1', 'ball_fill2', 'reference_ball_fill', 'ball_void_fraction',
                      'powder_void_fraction', 'max_charge_filling'):
             if not 0 < getattr(self, name) < 1:
-                raise ValueError(f'{name} musi należeć do (0, 1).')
+                raise ValueError(f'{name} must be in (0, 1).')
         if self.max_charge_filling <= max(self.ball_fill1, self.ball_fill2):
-            raise ValueError('Limit wypełnienia musi być większy niż wypełnienie samymi kulami.')
+            raise ValueError('The filling limit must exceed the ball filling fraction.')
         if self.diaphragm_um < self.top_size_um / 2 ** (self.classes - 1):
-            raise ValueError("Przepona musi przepuszczać co najmniej najmniejszą klasę.")
+            raise ValueError("The diaphragm must pass at least the finest size class.")
 
 
 DEFAULT_INPUTS = Inputs(50, 669.9, 1)
