@@ -1,16 +1,14 @@
-"""Simulates measurement uncertainty during training and evaluation."""
+"""Simulates measurement uncertainty for the controller benchmark."""
 
-import gymnasium as gym
 import numpy as np
 
 from model.parameters import MAX_HARDNESS, MIN_HARDNESS
 from rl.mill_env import CementMillEnv
 
 
-SENSOR = {"blaine_relative_error": 0.03, "hardness_error": 0.15, "hardness_resolution": 0.25}
-
-
 class Measurements:
+    """Nakłada błędy czujników tylko na sygnały przekazywane sterownikowi."""
+
     def __init__(self, mode, seed, sensor):
         self.mode = mode
         self.sensor = sensor
@@ -39,18 +37,3 @@ class Measurements:
     def set_observation(observation, readings, field):
         index = CementMillEnv.observation_fields.index(field)
         observation[index] = readings[field] / CementMillEnv.observation_scales[index]
-
-
-class ObservedMill(gym.Wrapper):
-    def __init__(self, env, mode, seed):
-        super().__init__(env)
-        self.measurements = Measurements(mode, seed, SENSOR)
-
-    def reset(self, **kwargs):
-        observation, info = self.env.reset(**kwargs)
-        return self.measurements.read(observation, info)
-
-    def step(self, action):
-        observation, reward, terminated, truncated, info = self.env.step(action)
-        observation, info = self.measurements.read(observation, info)
-        return observation, reward, terminated, truncated, info

@@ -6,6 +6,10 @@ from scipy.integrate import solve_ivp
 from .parameters import Inputs, Parameters
 
 
+class NoSteadyStateError(ValueError):
+    """Nie udało się uzyskać dopuszczalnego stanu ustalonego."""
+
+
 class CementMill:
     reactors = 5
 
@@ -53,8 +57,8 @@ class CementMill:
         """Szacuje udział objętości komór zajęty przez kule i materiał."""
         p = self.p
         ball_filling = np.array([p.ball_fill1, p.ball_fill2])
-        bulk_density = p.material_density_t_m3 * (1 - p.powder_void_fraction)
-        powder_filling = np.maximum(self.chamber_masses(state), 0) / bulk_density / self.chamber_volumes_m3
+        powder_filling = (np.maximum(self.chamber_masses(state), 0)
+                          / self.powder_bulk_density_t_m3 / self.chamber_volumes_m3)
 
         return ball_filling + np.maximum(powder_filling - p.ball_void_fraction * ball_filling, 0)
 
@@ -84,18 +88,18 @@ class CementMill:
         return self.breakage_distribution * rate[np.newaxis, :] - np.diag(rate)
 
     def void_filling(self, state):
-        """Oblicza stosunek objętości materiału do przestrzeni między kulami."""
-        p = self.p
-        void_volume = self.chamber_volumes_m3 * np.array([p.ball_fill1, p.ball_fill2]) * p.ball_void_fraction
-        return np.maximum(self.chamber_masses(state), 0) / p.material_density_t_m3 / void_volume
+        """Stosunek objętości nasypowej proszku do objętości pustek między kulami."""
+        return np.maximum(self.chamber_masses(state), 0) / self.void_powder_mass_t
 
     def breakage_factors(self, state, inputs):
-        """Oblicza korekty szybkości rozdrabniania z wypełnienia i oporu materiału."""
+        """Koryguje kinetykę o obciążenie, opór materiału i empiryczny wpływ wentylacji."""
         p = self.p
         filling = np.array([p.ball_fill1, p.ball_fill2])
         packing = (1 + 6.6 * p.reference_ball_fill**2.3) / (1 + 6.6 * filling**2.3)
         exponent = -p.load_sensitivity * (self.void_filling(state) - p.reference_void_filling)
-        return packing * np.exp(np.clip(exponent, -700, 700)) / inputs.hardness
+        limit = p.max_ventilation_correction
+        ventilation = min(1 + limit, max(1 - limit, inputs.gas_flow_nm3_h / p.gas_reference_nm3_h))
+        return packing * np.exp(np.clip(exponent, -700, 700)) * ventilation / inputs.hardness
 
     def acceptance(self, inputs: Inputs):
         """Oblicza udział każdej klasy ziaren kierowany do produktu."""
@@ -164,14 +168,14 @@ class CementMill:
         for _ in range(12):
             solution = self._integrate(state, inputs, (0, 4))
             if solution.status == 1:
-                raise ValueError('The mill reached the filling limit before reaching steady state. '
-                                 'Reduce the feed rate or start with an empty mill.')
+                raise NoSteadyStateError('The mill reached the filling limit before reaching steady state. '
+                                         'Reduce the feed rate or start with an empty mill.')
             state = solution.y[:, -1]
             residual = np.max(np.abs(self.rhs(0, state, inputs)[:-3]))
             if residual < 1e-6 * max(inputs.feed_tph, 1):
                 state[-3:] = 0
                 return state
-        raise ValueError("The mill failed to reach steady state. Reduce the feed rate or start with an empty mill.")
+        raise NoSteadyStateError("The mill failed to reach steady state. Reduce the feed rate or start with an empty mill.")
 
     def _integrate(self, state, inputs, interval, times=None, rtol=1e-7):
         solution = solve_ivp(lambda t, y: self.rhs(t, y, inputs), interval,

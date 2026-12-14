@@ -1,125 +1,116 @@
-"""Replays the control benchmark on saved scenarios and PPO models."""
+"""Compares fixed speed, the reference controller and three PPO policies with ideal and noisy observations."""
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor
 import csv
 from functools import partial
+from hashlib import sha256
 import json
 from pathlib import Path
 
-import numpy as np
-from stable_baselines3 import PPO
 import torch
 
-from model.parameters import DEFAULT_INPUTS, MAX_SEPARATOR_RPM, MIN_SEPARATOR_RPM
-
+from model.parameters import Inputs
+from .agent_demo import BAND_MODELS, MODEL_DIR, PPOController
 from .benchmark_rl import ControlConfig, evaluate, hold_rpm, reference_controller
-from .ppo_experiment import regression_metrics
-from .training.base import TRAIN_SEEDS
+from .blaine_target import BLAINE_TARGET_RANGE, check_blaine_target_range
 from .training.measurements import Measurements
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT / "tests" / "control_data"
+SCENARIO_FILE = ROOT / "tests" / "control_data" / "scenarios.json"
 
 
-class PI:
-    def __init__(self, gains, config):
-        self.kp, self.ki = gains
-        self.config = config
-        self.integral = 0.0
+def run_method(task, *, config, scenarios, sensor, inputs, minutes):
+    """Ładuje sterownik raz dla całej serii i odtwarza szum osobno na każdy przebieg."""
+    mode, name, checkpoint = task
+    sensor_mode = mode
+    controls_feed = False
+    checksum = ""
+    if name == "fixed_speed":
+        controller = hold_rpm
+        sensor_mode = "ideal"
+    elif name == "reference_controller":
+        controller = partial(reference_controller, tolerance=config.tolerance)
+    else:
+        controller = PPOController(checkpoint, config)
+        controls_feed = controller.controls_feed
+        checksum = sha256(checkpoint.read_bytes()).hexdigest()
+        if mode == "noisy":
+            sensor_mode = "estimated_resistance"
 
-    def __call__(self, observation, info):
-        blaine = info["blaine_cm2_g"]
-        if blaine is None:
-            return hold_rpm(observation, info)
-        error = info["target_blaine_cm2_g"] - blaine
-        proportional = DEFAULT_INPUTS.separator_rpm + self.kp * error
-        proposed = proportional + self.integral + self.ki * error
-        drives_outward = (proposed > MAX_SEPARATOR_RPM and error > 0
-                          or proposed < MIN_SEPARATOR_RPM and error < 0)
-        if not drives_outward:
-            self.integral += self.ki * error
-        target = np.clip(proportional + self.integral, MIN_SEPARATOR_RPM, MAX_SEPARATOR_RPM)
-        action = np.clip((target - info["separator_rpm"]) / self.config.rpm_step, -1, 1)
-        return np.array([action], dtype=np.float32)
-
-
-def methods(model_dir=None):
-    if model_dir is None:
-        model_dir = DATA / "models"
-    for mode, name in (("ideal", "fixed_speed"), ("ideal", "reference_controller"), ("noisy", "reference_controller"),
-                       ("ideal", "PI"), ("noisy", "PI")):
-        yield mode, name, None
-    for seed in TRAIN_SEEDS:
-        for variant, modes, steps in (
-            ("standard_reward", ("ideal", "noisy", "estimated_resistance"), 46080),
-            ("movement_penalty", ("ideal", "noisy"), 46080),
-            ("noise_adaptation", ("estimated_resistance",), 55296),
-            ("estimated_resistance_adaptation", ("estimated_resistance",), 55296),
-        ):
-            checkpoint = model_dir / variant / f"seed_{seed}" / f"ppo_{steps}.zip"
-            for mode in modes:
-                yield mode, f"ppo_{variant}_{seed}", checkpoint
-
-
-def run_method(task, *, config, sensor, pi_gains):
-    mode, name, checkpoint, scenarios = task
-    model = PPO.load(checkpoint, device="cpu") if checkpoint is not None else None
     rows = []
     for scenario, case in scenarios.items():
-        measurements = Measurements(mode, case.get("sensor_seed", case["seed"]), sensor)
-        if name == "PI":
-            controller = PI(pi_gains, config)
-        elif name == "reference_controller":
-            controller = partial(reference_controller, tolerance=config.tolerance)
-        else:
-            controller = hold_rpm
+        measurements = Measurements(sensor_mode, case.get("sensor_seed", case["seed"]), sensor)
 
         def action_for(observation, info):
-            observation, info = measurements.read(observation, info)
-            if model is not None:
-                return model.predict(observation, deterministic=True)[0]
-            return controller(observation, info)
+            return controller(*measurements.read(observation, info))
 
-        trace = {}
-        metrics = evaluate(action_for, case["schedule"], case["seed"], config=config, trace=trace)
-        rows.append({"mode": mode, "controller": name, "scenario": scenario, **metrics,
-                     **regression_metrics(trace, config)})
+        metrics = evaluate(action_for, case.get("schedule"), case["seed"], config=config,
+                           randomize_hardness="schedule" not in case,
+                           controls_feed=controls_feed, initial_inputs=inputs, minutes=minutes)
+        rows.append({"mode": mode, "controller": name, "scenario": scenario, "sensor_mode": sensor_mode,
+                     "target_blaine_cm2_g": config.target_blaine, "planned_minutes": minutes,
+                     "sha256": checksum, **metrics})
     return rows
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scenario", help="Run a single scenario, for example random_7401.")
-    parser.add_argument("--models", type=Path, default=DATA / "models",
-                        help="Directory containing PPO model variants, for example results/ppo_training/models.")
+    cases = parser.add_mutually_exclusive_group()
+    cases.add_argument("--scenario", help="Run one schedule, for example random_7401 or step_changes.")
+    cases.add_argument("--higher-feed", action="store_true",
+                       help="Test PPO 2 and PPO 3 on 12 schedules starting at 65 t/h with ideal observations.")
+    parser.add_argument("--models", type=Path, default=MODEL_DIR, help="Directory with the three PPO models.")
     parser.add_argument("--workers", type=int, default=1, help="Number of parallel processes.")
-    parser.add_argument("--output", type=Path, default=ROOT / "results" / "benchmark_robustness.csv",
-                        help="Path to the output CSV file.")
+    parser.add_argument("--target-blaine", type=float, help="Blaine setpoint [cm2/g].")
+    parser.add_argument("--output", type=Path, help="Path to the output CSV file.")
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("--workers must be positive.")
+    if args.output is None:
+        filename = "benchmark_65tph.csv" if args.higher_feed else "benchmark_robustness.csv"
+        args.output = ROOT / "results" / filename
 
-    data = json.loads((DATA / "scenarios.json").read_text(encoding="utf-8"))
-    scenarios, baseline = data["scenarios"], data["baseline_scenarios"]
+    data = json.loads(SCENARIO_FILE.read_text(encoding="utf-8"))
+    scenarios = data["scenarios"]
     if args.scenario:
-        if args.scenario not in scenarios and args.scenario not in baseline:
+        case = scenarios.get(args.scenario) or data.get("baseline_scenarios", {}).get(args.scenario)
+        if case is None:
             parser.error(f"Unknown scenario: {args.scenario}")
-        scenarios = {key: value for key, value in scenarios.items() if key == args.scenario}
-        baseline = {key: value for key, value in baseline.items() if key == args.scenario}
+        scenarios = {args.scenario: case}
+    if args.target_blaine is not None:
+        data["control"]["target_blaine"] = args.target_blaine
+    try:
+        config = ControlConfig(**data["control"])
+        check_blaine_target_range(config.target_blaine, BLAINE_TARGET_RANGE)
+    except ValueError as error:
+        parser.error(str(error))
 
-    tasks = [(mode, name, checkpoint, scenarios)
-             for mode, name, checkpoint in methods(args.models) if scenarios]
-    if baseline:
-        tasks.extend(("baseline", name, None, baseline) for name in ("fixed_speed", "reference_controller"))
-    run = partial(run_method, config=ControlConfig(**data["control"]), sensor=data["sensor"],
-                  pi_gains=data["pi_gains"])
+    if args.higher_feed:
+        data["initial_inputs"]["feed_tph"] = 65
+        scenarios = {f"fresh_{seed}": {"seed": seed} for seed in range(96001, 96013)}
+        controllers = {}
+        variants = ("band_production", "band_production_power")
+        modes = ("ideal",)
+    else:
+        controllers = {"fixed_speed": None, "reference_controller": None}
+        variants = BAND_MODELS
+        modes = ("ideal", "noisy")
+    for variant in variants:
+        checkpoint = args.models / f"{variant}.zip"
+        if not checkpoint.is_file():
+            parser.error(f"PPO checkpoint not found: {checkpoint}")
+        controllers[variant] = checkpoint
+    tasks = [(mode, name, path) for mode in modes for name, path in controllers.items()]
+    run = partial(run_method, config=config, scenarios=scenarios, sensor=data["sensor"],
+                  inputs=Inputs(**data["initial_inputs"]), minutes=data["max_episode_steps"])
     torch.set_num_threads(1)
     if args.workers == 1:
         batches = list(map(run, tasks))
     else:
-        with ProcessPoolExecutor(max_workers=args.workers, initializer=torch.set_num_threads, initargs=(1,)) as pool:
+        with ProcessPoolExecutor(max_workers=min(args.workers, len(tasks)),
+                                 initializer=torch.set_num_threads, initargs=(1,)) as pool:
             batches = list(pool.map(run, tasks))
     rows = [row for batch in batches for row in batch]
     args.output.parent.mkdir(parents=True, exist_ok=True)

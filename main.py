@@ -94,12 +94,15 @@ def main():
     parser.add_argument("--hardness", type=float, default=1, help="Grinding resistance (0.5–2), default 1.")
     parser.add_argument("--gas-flow", type=float, help="Mill outlet gas flow [Nm³/h], default approximately 12616.")
     parser.add_argument("--minutes", type=float, default=120, help="Simulation duration [min], default 120.")
+    parser.add_argument("--target-blaine", type=float, help="Blaine setpoint [cm2/g] for PPO visualization.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--view", action="store_true", help="Open the visualization window.")
     mode.add_argument("--gym", action="store_true", help="Run a Gymnasium episode at fixed separator speed.")
     mode.add_argument("--step", nargs='?', const=1.0, type=float, metavar='MIN',
                       help="Run console step mode with a step length in minutes. Default: 1.")
     args = parser.parse_args()
+    if args.target_blaine is not None and not args.view:
+        parser.error("--target-blaine requires --view and an adjustable-target PPO model.")
     if args.step is not None and (not math.isfinite(args.step) or args.step <= 0):
         parser.error('--step must be a positive, finite number of minutes.')
     from model.parameters import DEFAULT_INPUTS
@@ -141,12 +144,15 @@ def main():
         if args.view:
             from ui.visualization import show_live
             if model is None:
+                if args.target_blaine is not None:
+                    raise ValueError("--target-blaine requires a PPO model.")
                 result = show_live(inputs, minutes=args.minutes)
             else:
                 from dataclasses import asdict
                 from rl.agent_demo import AgentRun
 
-                with closing(AgentRun(model, inputs, args.minutes, hardness_scenario)) as agent:
+                with closing(AgentRun(model, inputs, args.minutes, hardness_scenario,
+                                      target_blaine=args.target_blaine)) as agent:
                     result = show_live(inputs, minutes=args.minutes, agent=agent)
                     control = {"model": str(agent.path), "hardness_scenario": agent.scenario,
                                "step_minutes": 1, "observations": "ideal",

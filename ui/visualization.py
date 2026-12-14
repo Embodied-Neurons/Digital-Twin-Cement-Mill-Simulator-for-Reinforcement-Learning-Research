@@ -229,6 +229,8 @@ class ProcessFigure:
         width = .39
         if control is not None:
             flows, mass, quality, power = panels
+            if "requested_feed_change_tph" in self.s:
+                flows = ("Feed and product", "t/h", flows[2][:2])
             panels = [flows, mass, power, quality,
                       ("Separator speed", "rpm", [("separator_rpm", "Speed", "#cc7930")]),
                       ("Speed change per step", "rpm", [
@@ -527,8 +529,12 @@ class LiveWindow:
         self.clock.configure(text=f'{self.minute:.2f} / {self.end:g} min')
         if self.agent_action is not None:
             row = self.rows[-1]
-            self.agent_action.set(f"Requested change {row['requested_rpm_change']:+.1f} rpm"
-                                  f" · applied {row['applied_rpm_change']:+.1f} rpm")
+            text = (f"Separator: requested {row['requested_rpm_change']:+.1f} rpm"
+                    f" · applied {row['applied_rpm_change']:+.1f} rpm")
+            if self.agent.controls_feed:
+                text += (f"\nFeed: requested {row['requested_feed_change_tph']:+.1f} t/h"
+                         f" · applied {row['applied_feed_change_tph']:+.1f} t/h")
+            self.agent_action.set(text)
         state = 'disabled' if self.finished else 'normal'
         for button in (self.step_button, self.play_button, self.apply_button):
             if button is not None:

@@ -1,3 +1,5 @@
+"""Gymnasium environment for separator speed control in the cement mill."""
+
 from dataclasses import replace
 import math
 from os import PathLike
@@ -7,16 +9,21 @@ import numpy as np
 from gymnasium.spaces import Box
 
 from model.hardness_controller import HardnessController
+from model.mill import NoSteadyStateError
 from model.parameters import (
     DEFAULT_INPUTS, MAX_HARDNESS, MAX_SEPARATOR_RPM, MIN_HARDNESS, MIN_SEPARATOR_RPM, Inputs,
 )
 from model.simulation import MillSimulation
 
 
+EPISODE_STEPS = 120
+
+
 class CementMillEnv(gym.Env):
     """Sterowanie obrotami separatora w celu utrzymania zadanego Blaine’a."""
 
     metadata = {"render_modes": []}
+    warm_start_inputs = DEFAULT_INPUTS
 
     observation_fields = (
         "blaine_cm2_g", "product_tph", "recycle_tph", "power_kw",
@@ -76,12 +83,20 @@ class CementMillEnv(gym.Env):
         return schedule
 
     def reset(self, *, seed=None, options=None):
+        """Bez jawnego trybu startu zastępuje nieosiągalną równowagę skokiem nastaw."""
         super().reset(seed=seed)
         options = {} if options is None else options
-        snapshot = self._simulation.reset(
-            options.get("inputs", self.initial_inputs),
-            start_empty=options.get("start_empty", False),
-        )
+        inputs = self._initial_inputs_for_reset(options)
+        start_empty = options.get("start_empty", False)
+        try:
+            snapshot = self._simulation.reset(inputs, start_empty=start_empty)
+            self._initialization = "empty" if start_empty else "steady"
+        except NoSteadyStateError:
+            if "start_empty" in options:
+                raise
+            self._simulation.reset(self.warm_start_inputs, start_empty=False)
+            snapshot = self._simulation.set_inputs(inputs)
+            self._initialization = f"step_from_{self.warm_start_inputs.feed_tph:g}_tph"
         initial_hardness = snapshot["hardness"]
         controller = self._hardness_schedule
         controller.initial_hardness = initial_hardness
@@ -93,6 +108,9 @@ class CementMillEnv(gym.Env):
         self._needs_reset = False
         return self._observe(self._apply_hardness(snapshot))
 
+    def _initial_inputs_for_reset(self, options):
+        return options.get("inputs", self.initial_inputs)
+
     def _apply_hardness(self, snapshot):
         hardness = self._hardness_controller.get_hardness(self._control_steps * self.step_minutes)
         if hardness != snapshot["hardness"]:
@@ -103,13 +121,10 @@ class CementMillEnv(gym.Env):
         if self._needs_reset:
             raise gym.error.ResetNeeded("Call reset() before starting an episode.")
         action = np.asarray(action, dtype=np.float64)
-        if action.shape != self.action_space.shape or not -1 <= action[0] <= 1:
-            raise ValueError("The action must contain one number in [-1, 1].")
+        if action.shape != self.action_space.shape or not np.all(np.abs(action) <= 1):
+            raise ValueError(f"Expected {self.action_space.shape[0]} action values in [-1, 1].")
 
-        inputs = self._simulation.inputs
-        rpm = float(np.clip(inputs.separator_rpm + action[0] * self.rpm_step,
-                            MIN_SEPARATOR_RPM, MAX_SEPARATOR_RPM))
-        snapshot = self._simulation.step(self.step_minutes, replace(inputs, separator_rpm=rpm))
+        snapshot = self._simulation.step(self.step_minutes, self._inputs_for_action(action))
         terminated = snapshot["terminated"]
         self._needs_reset = terminated
         self._control_steps += 1
@@ -123,12 +138,19 @@ class CementMillEnv(gym.Env):
             reward -= 5.0
         return observation, reward, terminated, False, info
 
+    def _inputs_for_action(self, action):
+        inputs = self._simulation.inputs
+        rpm = float(np.clip(inputs.separator_rpm + action[0] * self.rpm_step,
+                            MIN_SEPARATOR_RPM, MAX_SEPARATOR_RPM))
+        return replace(inputs, separator_rpm=rpm)
+
     def _observe(self, snapshot):
         info = {
             key: None if isinstance(value, float) and math.isnan(value) else value
             for key, value in snapshot.items()
         }
         info["blaine_available"] = info["blaine_cm2_g"] is not None
+        info["initialization"] = self._initialization
         info["target_blaine_cm2_g"] = self.target_blaine
         observation = np.array([
             (info[field] or 0) / scale
@@ -144,5 +166,5 @@ class CementMillEnv(gym.Env):
 gym.register(
     id="CementMill-v0",
     entry_point="rl.mill_env:CementMillEnv",
-    max_episode_steps=120,
+    max_episode_steps=EPISODE_STEPS,
 )

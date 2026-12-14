@@ -1,10 +1,15 @@
 from contextlib import closing
+from dataclasses import replace
 from functools import partial
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 from model.parameters import DEFAULT_INPUTS, MAX_SEPARATOR_RPM, MIN_SEPARATOR_RPM, Inputs
+from rl.agent_demo import AgentRun, BAND_MODELS, MODEL_DIR, saved_models
 from rl.benchmark_rl import ControlConfig, evaluate, make_control_env, reference_controller
 
 
@@ -84,6 +89,59 @@ class SimulationControlTests(unittest.TestCase):
         changes = np.diff(trace["separator_rpm"])
         self.assertLessEqual(np.max(np.abs(changes)), 7 + 1e-8)
         self.assertLessEqual(np.max(np.abs(np.diff(np.r_[0, changes]))), 3 + 1e-8)
+
+
+class FeedAndSeparatorTests(unittest.TestCase):
+    def test_feed_and_speed_change_together_and_reset(self):
+        with closing(make_control_env(controls_feed=True)) as env:
+            for _ in range(2):
+                _, start = env.reset(seed=17, options={"start_empty": True})
+                self.assertEqual(start["feed_total_t"], 0)
+                self.assertEqual(start["feed_tph"], DEFAULT_INPUTS.feed_tph)
+                self.assertEqual(start["separator_rpm"], DEFAULT_INPUTS.separator_rpm)
+                observation, _, _, _, info = env.step([1, 1])
+                self.assertTrue(env.observation_space.contains(observation))
+                self.assertAlmostEqual(info["separator_rpm"] - start["separator_rpm"], 5)
+                self.assertEqual(info["feed_tph"] - start["feed_tph"], 2)
+                self.assertAlmostEqual(info["feed_total_t"], info["feed_tph"] / 60)
+
+    def test_clips_feed_at_both_limits(self):
+        with closing(make_control_env(controls_feed=True)) as env:
+            for feed, action, limit in ((51, -1, 50), (119, 1, 120)):
+                with self.subTest(feed=feed):
+                    inputs = replace(DEFAULT_INPUTS, feed_tph=feed)
+                    env.reset(options={"inputs": inputs, "start_empty": True})
+                    _, _, _, _, info = env.step([0, action])
+                    self.assertEqual(info["feed_tph"], limit)
+                    self.assertEqual(info["separator_rpm"], inputs.separator_rpm)
+
+    def test_rejects_initial_feed_outside_control_range(self):
+        with closing(make_control_env(controls_feed=True)) as env:
+            for feed in (49, 121):
+                with self.subTest(feed=feed), self.assertRaises(ValueError):
+                    env.reset(options={"inputs": replace(DEFAULT_INPUTS, feed_tph=feed)})
+
+
+class SavedModelTests(unittest.TestCase):
+    def test_bundled_controllers_run_without_training_results(self):
+        with TemporaryDirectory() as folder, patch("rl.agent_demo.BAND_RUNS", Path(folder)):
+            models = saved_models()
+        self.assertEqual(len(models), 3)
+        for variant, label in BAND_MODELS.items():
+            with self.subTest(variant=variant):
+                self.assertEqual(models[label], MODEL_DIR / f"{variant}.zip")
+                run = AgentRun(models[label], DEFAULT_INPUTS, 1, "constant_resistance", target_blaine=3050)
+                with closing(run):
+                    initial = run.reset()
+                    row = run.step()
+                    self.assertEqual(row["target_blaine_cm2_g"], 3050)
+                    self.assertEqual(row["time_min"], 1)
+                    self.assertTrue(run.finished)
+                    self.assertEqual(run.controls_feed, variant != "separator_band")
+                    if run.controls_feed:
+                        self.assertLessEqual(abs(row["applied_feed_change_tph"]), 2)
+                    else:
+                        self.assertEqual(initial["feed_tph"], row["feed_tph"])
 
 
 if __name__ == "__main__":

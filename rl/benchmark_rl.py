@@ -14,6 +14,8 @@ import numpy as np
 
 from model.hardness_controller import DEFAULT_HARDNESS_SCHEDULE, HardnessController
 from model.parameters import DEFAULT_INPUTS, MAX_SEPARATOR_RPM, MIN_SEPARATOR_RPM
+from rl.agent_demo import BAND_MODELS, PPOController
+from rl.mill_env import EPISODE_STEPS
 
 
 @dataclass(frozen=True)
@@ -33,7 +35,7 @@ class ControlConfig:
 
 
 DEFAULT_CONFIG = ControlConfig()
-TRACE_FIELDS = ("time_min", "blaine_cm2_g", "separator_rpm", "feed_tph", "hardness")
+TRACE_FIELDS = ("time_min", "blaine_cm2_g", "separator_rpm", "feed_tph", "hardness", "product_total_t")
 
 
 class SmoothSeparator(gym.Wrapper, gym.utils.RecordConstructorArgs):
@@ -56,15 +58,17 @@ class SmoothSeparator(gym.Wrapper, gym.utils.RecordConstructorArgs):
 
     def step(self, action):
         action = np.asarray(action, dtype=np.float64)
-        if action.shape != self.action_space.shape or not -1 <= action[0] <= 1:
-            raise ValueError("The action must contain one number in [-1, 1].")
+        if action.shape != self.action_space.shape or not np.all(np.abs(action) <= 1):
+            raise ValueError(f"Expected {self.action_space.shape[0]} action values in [-1, 1].")
         step = self.config.rpm_step
         tempo = self.config.rpm_tempo_step
         requested = action[0] * step
         change = np.clip(requested, self._last_change - tempo, self._last_change + tempo)
         change = np.clip(change, -self._braking_speed(self._rpm - MIN_SEPARATOR_RPM),
                          self._braking_speed(MAX_SEPARATOR_RPM - self._rpm))
-        observation, reward, terminated, truncated, info = self.env.step([change / step])
+        applied = action.copy()
+        applied[0] = change / step
+        observation, reward, terminated, truncated, info = self.env.step(applied)
         self._last_change = info["separator_rpm"] - self._rpm
         self._rpm = info["separator_rpm"]
         return observation, reward, terminated, truncated, info
@@ -101,17 +105,28 @@ def reference_controller(_observation, info, *, tolerance=DEFAULT_CONFIG.toleran
     return np.array([np.clip(error / 200, -1, 1)], dtype=np.float32)
 
 
-def make_control_env(schedule=None, *, config=DEFAULT_CONFIG, randomize_hardness=False):
-    env = gym.make("rl.mill_env:CementMill-v0", hardness_schedule=schedule,
-                   randomize_hardness=randomize_hardness, step_minutes=1,
+def make_control_env(schedule=None, *, config=DEFAULT_CONFIG, randomize_hardness=False,
+                     controls_feed=False, initial_inputs=DEFAULT_INPUTS, minutes=EPISODE_STEPS):
+    """Buduje środowisko z minutowym krokiem i wspólnymi ograniczeniami obrotów."""
+    name = "rl.feed_separator_env:FeedSeparator-v0" if controls_feed else "rl.mill_env:CementMill-v0"
+    env = gym.make(name, hardness_schedule=schedule, initial_inputs=initial_inputs,
+                   randomize_hardness=randomize_hardness, step_minutes=1, max_episode_steps=minutes,
                    target_blaine=config.target_blaine, rpm_step=config.rpm_step)
     return SmoothSeparator(env, config)
 
 
-def evaluate(action_for, schedule, seed, *, config=DEFAULT_CONFIG, trace=None):
-    with closing(make_control_env(schedule, config=config)) as env:
+def evaluate(action_for, schedule, seed, *, config=DEFAULT_CONFIG, trace=None,
+             controls_feed=False, initial_inputs=DEFAULT_INPUTS, minutes=EPISODE_STEPS,
+             randomize_hardness=False):
+    """Ocenia jakość po zakłóceniu i produkcję w paśmie w całym zaplanowanym czasie."""
+    with closing(make_control_env(schedule, config=config, controls_feed=controls_feed,
+                                  initial_inputs=initial_inputs, minutes=minutes,
+                                  randomize_hardness=randomize_hardness)) as env:
         observation, info = env.reset(seed=seed)
-        initial_hardness = env.unwrapped.initial_inputs.hardness
+        initial_hardness = initial_inputs.hardness
+        previous_product = info["product_total_t"]
+        max_feed = info["feed_tph"]
+        qualified = 0.0
         previous_rpm = info["separator_rpm"]
         previous_time = info["time_min"]
         errors = []
@@ -131,6 +146,9 @@ def evaluate(action_for, schedule, seed, *, config=DEFAULT_CONFIG, trace=None):
             blaine = info["blaine_cm2_g"]
             if blaine is not None and abs(blaine - config.target_blaine) <= config.tolerance:
                 in_band += info["time_min"] - previous_time
+                qualified += info["product_total_t"] - previous_product
+            previous_product = info["product_total_t"]
+            max_feed = max(max_feed, info["feed_tph"])
             previous_time = info["time_min"]
             disturbed |= info["applied_hardness"] != initial_hardness
             if disturbed:
@@ -145,7 +163,10 @@ def evaluate(action_for, schedule, seed, *, config=DEFAULT_CONFIG, trace=None):
         "blaine_max_error_cm2_g": max(errors) if errors else None,
         "blaine_samples": len(errors),
         "minutes_in_tolerance": in_band,
-        "time_in_tolerance_pct": 100 * in_band / previous_time if previous_time else None,
+        "time_in_tolerance_pct": 100 * in_band / minutes,
+        "qualified_t": qualified,
+        "feed_total_t": info["feed_total_t"],
+        "max_feed_tph": max_feed,
         "separator_total_movement_rpm": movement,
         "separator_max_rpm": max(rpm) if rpm else None,
         "product_total_t": info["product_total_t"],
@@ -160,7 +181,8 @@ def report(name, action_for, seed, *, config=DEFAULT_CONFIG, traces=None):
     results = {}
     for scenario, schedule in SCENARIOS.items():
         trace = None if traces is None else traces.setdefault(scenario, {})
-        results[scenario] = evaluate(action_for, schedule, seed, config=config, trace=trace)
+        results[scenario] = evaluate(action_for, schedule, seed, config=config, trace=trace,
+                                     controls_feed=getattr(action_for, "controls_feed", False))
     errors = [row["blaine_mae_cm2_g"] for row in results.values()
               if row["truncated"] and not row["terminated"] and row["blaine_samples"]]
     return {
@@ -197,12 +219,14 @@ def main():
         ("reference_controller", "Reference controller",
          partial(reference_controller, tolerance=config.tolerance)),
     ]
-    if args.model:
-        from stable_baselines3 import PPO
-
-        for index, path in enumerate(args.model, start=1):
-            model = PPO.load(path, device="cpu")
-            controllers.append((str(path), f"PPO {index} ({path.stem})", _agent_action(model)))
+    for path in args.model:
+        try:
+            controller = PPOController(path, config)
+        except ValueError as error:
+            parser.error(str(error))
+        objective = getattr(controller.model, "mill_control_objective", None)
+        label = BAND_MODELS.get(objective, "PPO")
+        controllers.append((str(path), f"{label} ({path.stem})", controller))
 
     trajectories = {}
     reports = []
@@ -232,10 +256,6 @@ def main():
     for scenario, trace in trajectories.items():
         save_control_plot(trace, config.target_blaine, config.tolerance,
                           scenario.replace("_", " "), args.output / f"{scenario}.png")
-
-
-def _agent_action(model):
-    return lambda observation, _: model.predict(observation, deterministic=True)[0]
 
 
 if __name__ == "__main__":
