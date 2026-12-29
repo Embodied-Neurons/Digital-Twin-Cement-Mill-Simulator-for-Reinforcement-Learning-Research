@@ -2,9 +2,9 @@ import math
 
 import numpy as np
 
-from parameters import CEMENT_ID, DEFAULT_INPUTS, Inputs, Parameters, Scenario
-from model import CementMill
-from results import Result
+from .mill import CementMill
+from .parameters import CEMENT_ID, DEFAULT_INPUTS, Inputs, Parameters, Scenario
+from .results import Result
 
 
 class MillSimulation:
@@ -12,7 +12,7 @@ class MillSimulation:
 
     def __init__(self, parameters=None, *, rtol=1e-7):
         if not math.isfinite(rtol) or rtol <= 0:
-            raise ValueError('rtol musi być dodatnią, skończoną liczbą.')
+            raise ValueError('rtol must be a positive, finite number.')
         self.default_inputs = DEFAULT_INPUTS
         self.model = CementMill(parameters)
         self.cement_id = CEMENT_ID if parameters is None else None
@@ -36,7 +36,7 @@ class MillSimulation:
         """Ustawia stan początkowy i zeruje czas oraz liczniki."""
         inputs = self.default_inputs if inputs is None else inputs
         if not isinstance(inputs, Inputs):
-            raise ValueError('Nastawy muszą być obiektem Inputs.')
+            raise ValueError('Settings must be an Inputs instance.')
         state = self.model.initial_state(inputs, empty=start_empty)
         self._state = state
         self.inputs = inputs
@@ -47,7 +47,7 @@ class MillSimulation:
 
     def _advance(self, end_h, inputs, times=None):
         if self.terminated:
-            raise RuntimeError('Symulacja zakończona po zamieleniu. Uruchom ją od początku.')
+            raise RuntimeError('The mill has overfilled. Restart the simulation.')
         sol = self.model._integrate(self._state, inputs, (self._time_h, end_h), times, self.rtol)
         self._state = sol.y[:, -1].copy()
         self._time_h = float(sol.t[-1])
@@ -58,13 +58,13 @@ class MillSimulation:
     def step(self, dt_min=1.0, inputs=None):
         """Przesuwa proces o podaną liczbę minut przy wybranych nastawach."""
         if not math.isfinite(dt_min) or dt_min <= 0:
-            raise ValueError('Długość kroku musi być dodatnią, skończoną liczbą minut.')
+            raise ValueError('Step length must be a positive, finite number of minutes.')
         inputs = self.inputs if inputs is None else inputs
         if not isinstance(inputs, Inputs):
-            raise ValueError('Nastawy muszą być obiektem Inputs.')
+            raise ValueError('Settings must be an Inputs instance.')
         end_h = self._time_h + dt_min / 60
         if not math.isfinite(end_h) or end_h <= self._time_h:
-            raise ValueError('Krok jest zbyt mały lub czas przekracza zakres liczbowy.')
+            raise ValueError('The step is too small or the time exceeds the numerical range.')
         self._advance(end_h, inputs, [end_h])
         return self.observe()
 
@@ -75,9 +75,9 @@ class MillSimulation:
     def set_inputs(self, inputs):
         """Ustawia nowe nastawy bez przesuwania czasu i zmiany mas oraz liczników."""
         if not isinstance(inputs, Inputs):
-            raise ValueError('Nastawy muszą być obiektem Inputs.')
+            raise ValueError('Settings must be an Inputs instance.')
         if self.terminated:
-            raise RuntimeError('Symulacja zakończona po zamieleniu. Uruchom ją od początku.')
+            raise RuntimeError('The mill has overfilled. Restart the simulation.')
         self.inputs = inputs
         return self.observe()
 
@@ -116,9 +116,9 @@ class MillSimulation:
     def result(self, observations, scenario=None):
         """Łączy zebrane obserwacje i końcowe rozkłady ziaren w wynik symulacji."""
         if not observations:
-            raise ValueError('Brak obserwacji do zapisania.')
+            raise ValueError('At least one observation is required to save a result.')
         if observations[-1]['time_min'] != self.time_min:
-            raise ValueError('Ostatnia obserwacja musi odpowiadać bieżącemu czasowi.')
+            raise ValueError('The last observation must match the current simulation time.')
         def normalized(flow):
             total = flow.sum()
             return (flow / total).tolist() if total > 1e-8 else [0.0] * self.model.p.classes
@@ -133,7 +133,7 @@ def simulate(scenario: Scenario | None = None, parameters: Parameters | None = N
              sample_seconds=30.0, rtol=1e-7) -> Result:
     scenario = scenario or Scenario()
     if not math.isfinite(sample_seconds) or sample_seconds < 1:
-        raise ValueError("Odstęp zapisu musi wynosić co najmniej 1 s.")
+        raise ValueError("The recording interval must be at least one second.")
     simulation = MillSimulation(parameters, rtol=rtol)
     simulation.reset(scenario.before, start_empty=scenario.start_empty)
     end, step = scenario.duration_min / 60, scenario.step_min / 60

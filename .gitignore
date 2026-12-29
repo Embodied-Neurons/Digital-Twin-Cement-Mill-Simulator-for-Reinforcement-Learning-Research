@@ -219,6 +219,6 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# Ignorowanie plików wynikowych
+# Results directories
 results/
 results_comparison/
