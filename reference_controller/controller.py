@@ -1,7 +1,5 @@
 import math
 from dataclasses import dataclass
-from scenarios import ControllerConfig
-
 
 @dataclass(frozen=True)
 class ControllerDecision:

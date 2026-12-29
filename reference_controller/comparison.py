@@ -7,9 +7,9 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from model import Inputs, MillSimulation
-from experiment_runner import run_reference_experiment
-from scenarios import ControllerConfig, ExperimentConfig
+from model.simulation import Inputs, MillSimulation
+from .experiment_runner import run_reference_experiment
+from .scenarios import ControllerConfig, ExperimentConfig
 
 COMMON_COLUMNS = [
 	"strategy",
@@ -23,7 +23,7 @@ COMMON_COLUMNS = [
 
 def run_constant_experiment(inputs, duration_min, cement_id=6, start_empty=True):
 	"""Symulacja przy niezmiennych nastawach."""
-	simulation = MillSimulation(cement_id=cement_id)
+	simulation = MillSimulation()
 	observation = simulation.reset(inputs, start_empty=start_empty)
 	rows = [observation]
 	

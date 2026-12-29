@@ -1,7 +1,7 @@
 import math
-from model import Inputs, MillSimulation
-from controller import BlaineReferenceController
-from scenarios import ExperimentConfig
+from model.simulation import Inputs, MillSimulation
+from .controller import BlaineReferenceController
+from .scenarios import ExperimentConfig
 
 def _apply_controller(simulation, observation, controller, base_inputs):
     measured_blaine = observation["blaine_cm2_g"]
@@ -35,7 +35,7 @@ def run_reference_experiment(config=None, parameters=None):
     """Uruchamia symulację; decyzja sterownika zapada co jedną minutę."""
     config = config or ExperimentConfig()
 
-    simulation = MillSimulation(parameters=parameters, cement_id=None if parameters is not None else config.cement_id)
+    simulation = MillSimulation(parameters=parameters)
 
     controller_config = config.controller
     controller = BlaineReferenceController(

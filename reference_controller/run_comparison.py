@@ -1,5 +1,5 @@
 import argparse
-from comparison import run_comparison
+from .comparison import run_comparison
 
 def main():
 	parser = argparse.ArgumentParser(description="Porownanie nastaw stalych, sterownika i agenta PPO")

@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 import math
 
-from model import Inputs
+from model.parameters import Inputs
 
 
 @dataclass(frozen=True)

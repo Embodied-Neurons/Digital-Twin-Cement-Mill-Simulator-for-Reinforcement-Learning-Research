@@ -1,6 +1,3 @@
-# from pathlib import Path
-import math
-
 import matplotlib
 matplotlib.use("Agg")
 
@@ -33,3 +30,5 @@ def save_controller_plot(result, path, target_blaine, tolerance):
     fig.suptitle("Sterownik odniesienia")
     fig.savefig(path, dpi=150)
     plt.close(fig)
+
+

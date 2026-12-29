@@ -5,10 +5,10 @@ import json
 from dataclasses import asdict
 from pathlib import Path
 
-from model import Inputs
-from scenarios import ControllerConfig, ExperimentConfig
-from experiment_runner import run_reference_experiment, calculate_controller_metrics
-from controller_plots import save_controller_plot
+from model.parameters import Inputs
+from .scenarios import ControllerConfig, ExperimentConfig
+from .experiment_runner import run_reference_experiment, calculate_controller_metrics
+from .controller_plots import save_controller_plot
 
 
 def main():
